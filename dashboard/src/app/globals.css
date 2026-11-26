@@ -1,6 +1,9 @@
 @import "tailwindcss";
 @plugin "@tailwindcss/typography";
 
+/* the markdown package's classes live in node_modules, outside the automatic scan */
+@source "../../node_modules/@oud-idk/markdown/dist";
+
 :root {
     --background: oklch(0.97 0 0);
     --surface: oklch(0.95 0 0);
