@@ -8,6 +8,9 @@ use songbird::input::AuxMetadata;
 use sqlx::PgPool;
 use std::time::Duration;
 use tokio::sync::mpsc;
+use tokio::time::timeout;
+use tokio_stream::StreamExt;
+use tokio_stream::wrappers::UnboundedReceiverStream;
 use tracing::warn;
 use uuid::Uuid;
 
@@ -89,34 +92,49 @@ pub fn record_track_end(tx: &StatsTx, handle_uuid: Uuid, listened_ms: i64) {
 /// Drains the stats channel and batch-writes events to Postgres, decoupling
 /// playback from database latency. Runs in every bot process; writes are
 /// append-only so processes never contend on the same rows.
-pub fn start_music_stats_worker(db: PgPool, mut rx: mpsc::UnboundedReceiver<StatsEvent>) {
+pub fn start_music_stats_worker(db: PgPool, rx: mpsc::UnboundedReceiver<StatsEvent>) {
     task::spawn("music_stats_worker", async move {
-        let mut buffer: Vec<StatsEvent> = Vec::with_capacity(FLUSH_BATCH);
-        let mut interval = tokio::time::interval(FLUSH_INTERVAL);
+        let stream = UnboundedReceiverStream::new(rx).chunks_timeout(FLUSH_BATCH, FLUSH_INTERVAL);
+        tokio::pin!(stream);
 
-        loop {
-            tokio::select! {
-                ev = rx.recv() => {
-                    match ev {
-                        Some(event) => {
-                            buffer.push(event);
-                            if buffer.len() >= FLUSH_BATCH {
-                                flush_batch(&db, &mut buffer).await;
-                            }
-                        }
-                        None => break,
-                    }
-                }
-                _ = interval.tick() => {
-                    if !buffer.is_empty() {
-                        flush_batch(&db, &mut buffer).await;
-                    }
-                }
-            }
+        // Failed flushes put their events back, so they must outlive one chunk.
+        let mut pending: Vec<StatsEvent> = Vec::with_capacity(FLUSH_BATCH);
+
+        enum Tick {
+            Batch(Vec<StatsEvent>),
+            Retry,
+            Closed,
         }
 
-        if !buffer.is_empty() {
-            flush_batch(&db, &mut buffer).await;
+        loop {
+            let tick = if pending.is_empty() {
+                match stream.next().await {
+                    Some(chunk) => Tick::Batch(chunk),
+                    None => Tick::Closed,
+                }
+            } else {
+                match timeout(FLUSH_INTERVAL, stream.next()).await {
+                    Ok(Some(chunk)) => Tick::Batch(chunk),
+                    Ok(None) => Tick::Closed,
+                    Err(_) => Tick::Retry,
+                }
+            };
+
+            match tick {
+                Tick::Batch(chunk) => {
+                    pending.extend(chunk);
+                    flush_batch(&db, &mut pending).await;
+                }
+                Tick::Retry => {
+                    flush_batch(&db, &mut pending).await;
+                }
+                Tick::Closed => {
+                    if !pending.is_empty() {
+                        flush_batch(&db, &mut pending).await;
+                    }
+                    break;
+                }
+            }
         }
     });
 }
