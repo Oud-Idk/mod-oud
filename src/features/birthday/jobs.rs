@@ -3,6 +3,7 @@ use crate::core::config::state::Error;
 use crate::features::birthday::announcements::BirthdayAnnouncement;
 use crate::features::birthday::types::{BirthdayMember, UserBirthdayRecord};
 use crate::features::birthday::{BirthdayConfig, announcements, database};
+use crate::shared::locking::{WorkerLock, run_under_lock};
 use crate::shared::task;
 use crate::shared::username_cache::UserUpdate;
 use crate::shared::{get_username, store_username_relation};
@@ -17,7 +18,7 @@ use serenity::client::Context;
 use sqlx::PgPool;
 use std::time::Duration;
 use tokio::sync::mpsc;
-use tracing::{debug, error, info, instrument, trace, warn};
+use tracing::{debug, error, info, warn};
 
 async fn get_display_name(
     ctx: &Context,
@@ -327,41 +328,13 @@ pub fn start_birthday_worker(
     username_tx: mpsc::Sender<UserUpdate>,
     ctx: Context,
 ) {
-    let worker_id = format!("worker-{}", Utc::now().timestamp_millis());
+    task::spawn("birthday_worker", async move {
+        let lock = WorkerLock::new("birthday_worker");
 
-    task::spawn(
-        "birthday_worker",
-        run_birthday_worker(
-            pool,
-            redis_client,
-            guild_configs,
-            username_tx,
-            ctx,
-            worker_id,
-        ),
-    );
-}
+        loop {
+            tokio::time::sleep(Duration::from_mins(2)).await;
 
-/// The worker loop. Runs under a span so a panic carries the worker id.
-#[instrument(name = "birthday_worker", skip_all, fields(worker_id = %worker_id))]
-async fn run_birthday_worker(
-    pool: PgPool,
-    redis_client: Client,
-    guild_configs: Cache<GuildId, GuildSettings>,
-    username_tx: mpsc::Sender<UserUpdate>,
-    ctx: Context,
-    worker_id: String,
-) {
-    let lock_key = "lock:birthday_worker";
-    let lock_value = &worker_id;
-
-    info!(worker_id = %lock_value, "birthday worker started");
-
-    loop {
-        tokio::time::sleep(Duration::from_mins(2)).await;
-
-        match crate::shared::locking::acquire_lock(&redis_client, lock_key, lock_value, 3).await {
-            Ok(Some(guard)) => {
+            run_under_lock(&redis_client, &lock, 3, async {
                 if let Err(e) = run_birthday_announcements(
                     &pool,
                     &redis_client,
@@ -377,23 +350,8 @@ async fn run_birthday_worker(
                 if let Err(e) = cleanup_expired_birthday_roles(&pool, &ctx).await {
                     warn!(error = ?e, "expired birthday role cleanup failed");
                 }
-
-                match guard.release().await {
-                    Ok(true) => {}
-                    Ok(false) => {
-                        warn!(%lock_key, "birthday worker lock no longer owned at release");
-                    }
-                    Err(e) => {
-                        warn!(error = ?e, "birthday worker lock not released");
-                    }
-                }
-            }
-            Ok(None) => {
-                trace!("lock busy; skipping this iteration");
-            }
-            Err(e) => {
-                warn!(error = ?e, "birthday worker lock coordination failed");
-            }
+            })
+            .await;
         }
-    }
+    });
 }

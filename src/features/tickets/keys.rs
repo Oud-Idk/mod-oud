@@ -14,8 +14,3 @@ pub const fn active_tickets_key() -> &'static str {
 pub const fn ticket_updates_channel() -> &'static str {
     "ticket_updates"
 }
-
-/// Redis lock key coordinating the ticket inactivity worker.
-pub const fn ticket_inactivity_lock_key() -> &'static str {
-    "lock:ticket_inactivity_worker"
-}

@@ -1,9 +1,11 @@
 use crate::shared::task;
+use chrono::Utc;
 use fred::prelude::*;
 use fred::types::{Expiration, SetOptions};
+use std::future::Future;
 use tokio::sync::oneshot;
 use tokio::time::{self, Duration};
-use tracing::{instrument, trace, warn};
+use tracing::{info, instrument, trace, warn};
 
 /// Owns a distributed Redis lock. Releasing the lock (or dropping the guard)
 /// stops the renewal watchdog and deletes the key.
@@ -140,4 +142,45 @@ pub async fn acquire_lock(
         value: value.to_string(),
         cancel_tx: Some(cancel_tx),
     }))
+}
+
+/// Identity for one periodic worker run, used to fence its distributed lock.
+pub struct WorkerLock {
+    /// Redis key for the distributed lock.
+    pub key: String,
+    /// Fencing value that proves ownership at release.
+    pub value: String,
+}
+
+impl WorkerLock {
+    /// Builds the lock key and fencing value, and logs the worker start.
+    pub fn new(job: &'static str) -> Self {
+        let value = format!("worker-{}", Utc::now().timestamp_millis());
+        info!(job, worker_id = %value, "worker started");
+        Self {
+            key: format!("lock:{job}"),
+            value,
+        }
+    }
+}
+
+/// Runs one unit of periodic work under a distributed lock, logging every lock outcome.
+///
+/// The work future owns its own failure logging, so each caller keeps its specific message.
+pub async fn run_under_lock<Fut>(redis: &Client, lock: &WorkerLock, heartbeat_secs: u64, work: Fut)
+where
+    Fut: Future<Output = ()>,
+{
+    match acquire_lock(redis, &lock.key, &lock.value, heartbeat_secs).await {
+        Ok(Some(guard)) => {
+            work.await;
+            match guard.release().await {
+                Ok(true) => trace!(lock_key = %lock.key, "lock released"),
+                Ok(false) => warn!(lock_key = %lock.key, "lock no longer owned at release"),
+                Err(e) => warn!(error = ?e, lock_key = %lock.key, "lock release failed"),
+            }
+        }
+        Ok(None) => trace!(lock_key = %lock.key, "lock held by another instance"),
+        Err(e) => warn!(error = ?e, lock_key = %lock.key, "lock acquisition failed"),
+    }
 }

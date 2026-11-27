@@ -12,11 +12,10 @@ use serenity::all::{GuildId, Http};
 use sqlx::PgPool;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::time::interval;
 use tracing::{info, trace, warn};
 
 /// Starts the member counter background task loop.
-pub fn start_member_counter_job(
+pub fn start_member_counter_worker(
     http: Arc<Http>,
     serenity_cache: Arc<serenity::all::Cache>,
     db: PgPool,
@@ -27,10 +26,8 @@ pub fn start_member_counter_job(
         let worker_id = format!("worker-{}", chrono::Utc::now().timestamp_millis());
         info!(worker_id = %worker_id, "member counter worker started");
 
-        let mut timer = interval(Duration::from_mins(1));
-
         loop {
-            timer.tick().await;
+            tokio::time::sleep(Duration::from_mins(1)).await;
 
             if let Err(e) =
                 process_all_member_counters(&http, &serenity_cache, &db, &redis, &cache, &worker_id)

@@ -256,13 +256,13 @@ tokio::spawn(async move { /* ... */ }.instrument(span));
 ```
 
 `src/features/starboard/events.rs` does this correctly and is one of two valid shapes. The other
-is to put the attribute on a named `async fn` and spawn the call, which is what the birthday
-worker and the two WebSub workers do, and what `fcbebd2` introduced deliberately. Both work;
-what does not work is the attribute on the block.
+is to put the attribute on a named `async fn` and spawn the call, which `fcbebd2` introduced
+deliberately. Both work; what does not work is the attribute on the block.
 
 Those 4 were the only instrumented spawns of 43; the other 39 could not be tied back to the event
 that caused them, which is why a panic in a worker loop surfaced with no indication of which
-worker died.
+worker died. The periodic workers now keep the loop inside `start_*` and rely on the `job` span,
+with `worker_id` on the start line rather than a second span.
 
 Do not hand-roll it. One helper, in `shared/task.rs`, next to `logger.rs`:
 
@@ -555,8 +555,8 @@ It was 15 until the level audit demoted a batch summary in `social_notifications
 `warn!`, pushing that file to 16 and turning the gate red. The fix was not to raise the budget,
 which is how a ratchet dies, but to do the extraction this section used to recommend. Both workers
 in that file repeated the same four-outcome shape around `acquire_lock` / `release`, so
-`run_under_lock` owns it now, which took the file to 13 and the budget down with it. The other
-workers still repeat the shape, and are why two files sit at the maximum.
+`run_under_lock` owns it now, which took the file to 13 and the budget down with it. The helper now
+lives in `shared/locking.rs`, and every lock-taking periodic worker calls it.
 
 The rule that would actually catch a flood is not a count. It is that a `warn!` has to name
 something you can query, because a `warn!` with neither a field nor a span under it fails this

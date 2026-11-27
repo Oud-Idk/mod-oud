@@ -7,7 +7,7 @@ use crate::features::dynamic_slowmode::types::{
     DisarmReason, DynamicSlowmodeConfig, MAX_EDITS_PER_TICK, RATE_LIMIT_BENCH_SECS,
     SlowmodeChannelState,
 };
-use crate::shared::locking::acquire_lock;
+use crate::shared::locking::{WorkerLock, run_under_lock};
 use crate::shared::task;
 use anyhow::Result;
 use chrono::{DateTime, Utc};
@@ -42,29 +42,17 @@ pub struct SlowmodeWorkerParams {
 /// One writer cluster-wide: serenity cannot see the undocumented channel-edit sublimit.
 pub fn start_slowmode_worker(params: SlowmodeWorkerParams) {
     task::spawn("dynamic_slowmode_worker", async move {
-        let lock_key = "lock:dynamic_slowmode_worker";
-        let lock_value = format!("worker-{}", Utc::now().timestamp_millis());
-
-        info!(worker_id = %lock_value, "dynamic slowmode worker started");
+        let lock = WorkerLock::new("dynamic_slowmode_worker");
 
         loop {
             tokio::time::sleep(Duration::from_secs(TICK_SECS)).await;
 
-            match acquire_lock(&params.redis, lock_key, &lock_value, 10).await {
-                Ok(Some(guard)) => {
-                    if let Err(e) = run_tick(&params).await {
-                        warn!(error = ?e, "dynamic slowmode tick failed");
-                    }
-
-                    match guard.release().await {
-                        Ok(true) => trace!("slowmode lock released"),
-                        Ok(false) => warn!(%lock_key, "slowmode lock lost during tick"),
-                        Err(e) => warn!(error = ?e, "slowmode lock release failed"),
-                    }
+            run_under_lock(&params.redis, &lock, 10, async {
+                if let Err(e) = run_tick(&params).await {
+                    warn!(error = ?e, "dynamic slowmode tick failed");
                 }
-                Ok(None) => trace!("slowmode lock held by another worker; skipping tick"),
-                Err(e) => warn!(error = ?e, "slowmode lock acquire failed"),
-            }
+            })
+            .await;
         }
     });
 }
@@ -72,7 +60,6 @@ pub fn start_slowmode_worker(params: SlowmodeWorkerParams) {
 /// One pass: adjust every armed channel.
 ///
 /// Scans the state table rather than a "recently active" set, which could drop a guild mid-tick.
-#[instrument(skip_all)]
 async fn run_tick(params: &SlowmodeWorkerParams) -> Result<()> {
     let states = database::list_all_armed(&params.db).await?;
 
@@ -131,7 +118,6 @@ async fn run_tick(params: &SlowmodeWorkerParams) -> Result<()> {
 /// Arms configured channels that have no row yet.
 ///
 /// The dashboard writes `guild_configs` directly, so nothing else creates the row. Returns the count.
-#[instrument(skip_all)]
 async fn arm_new_channels(
     params: &SlowmodeWorkerParams,
     configs: &mut std::collections::HashMap<GuildId, Option<DynamicSlowmodeConfig>>,

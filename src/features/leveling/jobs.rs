@@ -1,48 +1,28 @@
 use crate::features::leveling::types::UserLevel;
 use crate::features::leveling::{cache, database, keys};
-use crate::shared::locking::acquire_lock;
+use crate::shared::locking::{WorkerLock, run_under_lock};
 use crate::shared::task;
 use fred::clients::Client;
 use futures_util::StreamExt;
 use sqlx::PgPool;
 use std::collections::HashMap;
 use std::time::Duration;
-use tracing::{debug, error, info, instrument, trace, warn};
+use tracing::{debug, error, instrument, trace, warn};
 
 /// Spawns a background worker that periodically flushes pending user levels from Redis to the database.
 pub fn start_level_flush_worker(db_pool: PgPool, redis_client: Client) {
     task::spawn("level_flush_worker", async move {
-        let lock_key = "lock:level_flush_worker";
-        let lock_value = format!("worker-{}", chrono::Utc::now().timestamp_millis());
-
-        info!(worker_id = %lock_value, "level flush worker started");
+        let lock = WorkerLock::new("level_flush_worker");
 
         loop {
             tokio::time::sleep(Duration::from_secs(15)).await;
 
-            match acquire_lock(&redis_client, lock_key, &lock_value, 3).await {
-                Ok(Some(guard)) => {
-                    trace!("level flush lock acquired");
-
-                    if let Err(e) = flush_pending_levels(&db_pool, &redis_client).await {
-                        warn!(error = ?e, "level flush to database failed");
-                    }
-
-                    match guard.release().await {
-                        Ok(true) => trace!("level flush lock released"),
-                        Ok(false) => {
-                            warn!(%lock_key, "level flush lock release skipped, no longer owned");
-                        }
-                        Err(e) => warn!(error = ?e, "level flush lock release failed"),
-                    }
+            run_under_lock(&redis_client, &lock, 3, async {
+                if let Err(e) = flush_pending_levels(&db_pool, &redis_client).await {
+                    warn!(error = ?e, "level flush to database failed");
                 }
-                Ok(None) => {
-                    trace!("level flush lock held by another worker; skipping this iteration");
-                }
-                Err(e) => {
-                    warn!(error = ?e, "level flush lock acquisition failed");
-                }
-            }
+            })
+            .await;
         }
     });
 }
@@ -150,7 +130,6 @@ async fn flush_guild(
     Ok(())
 }
 
-#[instrument(skip_all)]
 async fn flush_pending_levels(
     db: &PgPool,
     redis: &Client,

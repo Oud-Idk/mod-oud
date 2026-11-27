@@ -8,7 +8,7 @@ use sqlx::PgPool;
 use std::collections::HashMap;
 use std::time::Duration;
 use tokio::sync::mpsc;
-use tokio::time::interval;
+use tokio::time::{sleep, timeout};
 
 /// Stores or updates the username relation in both Postgres and Redis.
 ///
@@ -82,26 +82,43 @@ pub fn start_username_batch_worker(db: PgPool, rx: mpsc::Receiver<UserUpdate>) {
 /// Continuously drains queued [`UserUpdate`]s and flushes them to Postgres every
 /// 5 seconds, or earlier once 500 updates pile up.
 pub async fn run_username_batch_worker(db: PgPool, mut rx: mpsc::Receiver<UserUpdate>) {
-    let mut ticker = interval(Duration::from_secs(5));
+    let flush_interval = Duration::from_secs(5);
     let mut pending_updates: HashMap<UserId, String> = HashMap::new();
     let mut flush_failed = false;
+    let mut deadline = tokio::time::Instant::now() + flush_interval;
 
     loop {
-        tokio::select! {
-            Some(update) = rx.recv() => {
-                pending_updates.insert(update.id, update.name);
+        let time_left = deadline.saturating_duration_since(tokio::time::Instant::now());
 
-                // A failed batch leaves the map large, so without this gate every incoming update
-                // would attempt another write until Postgres returned. The ticker retries.
+        // A ready receive wins over an elapsed timeout, so retry before waiting on the channel.
+        if time_left.is_zero() {
+            if !pending_updates.is_empty() {
+                flush_failed = flush_updates(&db, &mut pending_updates).await;
+            }
+            deadline = tokio::time::Instant::now() + flush_interval;
+            continue;
+        }
+
+        match timeout(time_left, rx.recv()).await {
+            Ok(Some(update)) => {
+                pending_updates.insert(update.id, update.name);
                 if pending_updates.len() >= 500 && !flush_failed {
                     flush_failed = flush_updates(&db, &mut pending_updates).await;
+                    deadline = tokio::time::Instant::now() + flush_interval;
                 }
             }
-            // Flush whatever we've collected so far
-            _ = ticker.tick() => {
+            Ok(None) => {
+                while !pending_updates.is_empty() && flush_updates(&db, &mut pending_updates).await
+                {
+                    sleep(flush_interval).await;
+                }
+                return;
+            }
+            Err(_) => {
                 if !pending_updates.is_empty() {
                     flush_failed = flush_updates(&db, &mut pending_updates).await;
                 }
+                deadline = tokio::time::Instant::now() + flush_interval;
             }
         }
     }

@@ -1,6 +1,6 @@
 use crate::features::giveaways::database::{fetch_expired_giveaways, mark_giveaway_finished};
 use crate::features::giveaways::types::Giveaway;
-use crate::shared::locking::acquire_lock;
+use crate::shared::locking::{WorkerLock, run_under_lock};
 use crate::shared::task;
 use fred::clients::Client;
 use rand::prelude::IndexedRandom;
@@ -49,39 +49,17 @@ pub async fn get_all_reaction_users(
 /// Spawns the background task loop that periodically checks for expired giveaways.
 pub fn start_giveaway_worker(pool: PgPool, http: Arc<Http>, redis_client: Client) {
     task::spawn("giveaway_worker", async move {
-        let lock_key = "lock:giveaway_worker";
-        let lock_value = format!("worker-{}", chrono::Utc::now().timestamp_millis());
-
-        info!(worker_id = %lock_value, "giveaway background worker started");
-
-        let mut interval = tokio::time::interval(Duration::from_secs(10));
+        let lock = WorkerLock::new("giveaway_worker");
 
         loop {
-            interval.tick().await;
+            tokio::time::sleep(Duration::from_secs(10)).await;
 
-            match acquire_lock(&redis_client, lock_key, &lock_value, 3).await {
-                Ok(Some(guard)) => {
-                    if let Err(e) = process_expired_giveaways(&pool, &http).await {
-                        warn!(error = ?e, "expired giveaway processing failed");
-                    }
-
-                    match guard.release().await {
-                        Ok(true) => trace!("released giveaway lock"),
-                        Ok(false) => {
-                            warn!(%lock_key, "giveaway lock release found the lock held elsewhere");
-                        }
-                        Err(e) => {
-                            warn!(error = ?e, "giveaway lock release failed");
-                        }
-                    }
+            run_under_lock(&redis_client, &lock, 3, async {
+                if let Err(e) = process_expired_giveaways(&pool, &http).await {
+                    warn!(error = ?e, "expired giveaway processing failed");
                 }
-                Ok(None) => {
-                    trace!("lock busy; skipping iteration");
-                }
-                Err(e) => {
-                    warn!(error = ?e, "giveaway worker lock acquisition failed");
-                }
-            }
+            })
+            .await;
         }
     });
 }

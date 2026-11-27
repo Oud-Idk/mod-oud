@@ -8,7 +8,7 @@ use crate::features::dynamic_slowmode::{
 };
 use crate::features::giveaways::start_giveaway_worker;
 use crate::features::leveling::start_level_flush_worker;
-use crate::features::member_counter::start_member_counter_job;
+use crate::features::member_counter::start_member_counter_worker;
 use crate::features::moderation::start_temp_ban_worker;
 use crate::features::music::{
     MusicState, MusicWebControlParams, start_music_stats_prune_worker,
@@ -312,7 +312,7 @@ pub fn start_jobs(params: JobParams) -> usize {
         start_temp_ban_worker(db.clone(), ctx.http.clone(), redis_client.clone()),
         start_level_flush_worker(db.clone(), redis_client.clone()),
         start_reminder_worker(db.clone(), ctx.http.clone(), redis_client.clone()),
-        start_member_counter_job(
+        start_member_counter_worker(
             ctx.http.clone(),
             ctx.cache.clone(),
             db.clone(),

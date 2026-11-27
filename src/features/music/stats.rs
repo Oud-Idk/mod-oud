@@ -1,5 +1,5 @@
 use crate::features::music::actor::Requester;
-use crate::shared::locking::acquire_lock;
+use crate::shared::locking::{WorkerLock, run_under_lock};
 use crate::shared::task;
 use anyhow::Result;
 use fred::clients::Client;
@@ -8,7 +8,10 @@ use songbird::input::AuxMetadata;
 use sqlx::PgPool;
 use std::time::Duration;
 use tokio::sync::mpsc;
-use tracing::{trace, warn};
+use tokio::time::timeout;
+use tokio_stream::StreamExt;
+use tokio_stream::wrappers::UnboundedReceiverStream;
+use tracing::warn;
 use uuid::Uuid;
 
 /// How long play events are kept before being pruned (rolling window).
@@ -89,34 +92,49 @@ pub fn record_track_end(tx: &StatsTx, handle_uuid: Uuid, listened_ms: i64) {
 /// Drains the stats channel and batch-writes events to Postgres, decoupling
 /// playback from database latency. Runs in every bot process; writes are
 /// append-only so processes never contend on the same rows.
-pub fn start_music_stats_worker(db: PgPool, mut rx: mpsc::UnboundedReceiver<StatsEvent>) {
+pub fn start_music_stats_worker(db: PgPool, rx: mpsc::UnboundedReceiver<StatsEvent>) {
     task::spawn("music_stats_worker", async move {
-        let mut buffer: Vec<StatsEvent> = Vec::with_capacity(FLUSH_BATCH);
-        let mut interval = tokio::time::interval(FLUSH_INTERVAL);
+        let stream = UnboundedReceiverStream::new(rx).chunks_timeout(FLUSH_BATCH, FLUSH_INTERVAL);
+        tokio::pin!(stream);
 
-        loop {
-            tokio::select! {
-                ev = rx.recv() => {
-                    match ev {
-                        Some(event) => {
-                            buffer.push(event);
-                            if buffer.len() >= FLUSH_BATCH {
-                                flush_batch(&db, &mut buffer).await;
-                            }
-                        }
-                        None => break,
-                    }
-                }
-                _ = interval.tick() => {
-                    if !buffer.is_empty() {
-                        flush_batch(&db, &mut buffer).await;
-                    }
-                }
-            }
+        // Failed flushes put their events back, so they must outlive one chunk.
+        let mut pending: Vec<StatsEvent> = Vec::with_capacity(FLUSH_BATCH);
+
+        enum Tick {
+            Batch(Vec<StatsEvent>),
+            Retry,
+            Closed,
         }
 
-        if !buffer.is_empty() {
-            flush_batch(&db, &mut buffer).await;
+        loop {
+            let tick = if pending.is_empty() {
+                match stream.next().await {
+                    Some(chunk) => Tick::Batch(chunk),
+                    None => Tick::Closed,
+                }
+            } else {
+                match timeout(FLUSH_INTERVAL, stream.next()).await {
+                    Ok(Some(chunk)) => Tick::Batch(chunk),
+                    Ok(None) => Tick::Closed,
+                    Err(_) => Tick::Retry,
+                }
+            };
+
+            match tick {
+                Tick::Batch(chunk) => {
+                    pending.extend(chunk);
+                    flush_batch(&db, &mut pending).await;
+                }
+                Tick::Retry => {
+                    flush_batch(&db, &mut pending).await;
+                }
+                Tick::Closed => {
+                    if !pending.is_empty() {
+                        flush_batch(&db, &mut pending).await;
+                    }
+                    break;
+                }
+            }
         }
     });
 }
@@ -202,38 +220,17 @@ async fn flush_batch(db: &PgPool, buffer: &mut Vec<StatsEvent>) {
 /// Uses a Redis lock so only one bot process performs the prune at a time.
 pub fn start_music_stats_prune_worker(db: PgPool, redis_client: Client) {
     task::spawn("music_stats_prune_worker", async move {
-        let lock_key = "lock:music_stats_prune_worker";
-        let lock_value = format!("worker-{}", chrono::Utc::now().timestamp_millis());
+        let lock = WorkerLock::new("music_stats_prune_worker");
 
         loop {
             tokio::time::sleep(Duration::from_hours(1)).await;
 
-            match acquire_lock(&redis_client, lock_key, &lock_value, 3).await {
-                Ok(Some(guard)) => {
-                    trace!("music stats prune lock acquired");
-                    if let Err(e) = prune_play_events(&db).await {
-                        warn!(error = ?e, "old music play events not pruned");
-                    }
-                    match guard.release().await {
-                        Ok(true) => trace!("music stats prune lock released"),
-                        Ok(false) => {
-                            warn!(
-                                %lock_key,
-                                "music stats prune lock release skipped, no longer owned"
-                            );
-                        }
-                        Err(e) => {
-                            warn!(error = ?e, "music stats prune lock release failed");
-                        }
-                    }
+            run_under_lock(&redis_client, &lock, 3, async {
+                if let Err(e) = prune_play_events(&db).await {
+                    warn!(error = ?e, "old music play events not pruned");
                 }
-                Ok(None) => {
-                    trace!("music stats prune lock already held by another worker; skipping");
-                }
-                Err(e) => {
-                    warn!(error = ?e, "music stats prune lock acquisition failed");
-                }
-            }
+            })
+            .await;
         }
     });
 }
