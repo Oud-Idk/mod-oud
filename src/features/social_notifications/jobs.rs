@@ -12,50 +12,37 @@ use serenity::all::{CreateMessage, Http};
 use sqlx::PgPool;
 use std::sync::Arc;
 use std::time::Duration;
-use tracing::{error, info, instrument, warn};
+use tracing::{error, info, warn};
 use uuid::Uuid;
 
 /// Runs every 30 seconds. Checks and fetches feeds that are due for polling.
 pub fn start_feed_polling_worker(db: PgPool, http: Arc<Http>, redis_client: fred::clients::Client) {
     let worker_id = format!("worker-polling-{}", Utc::now().timestamp_millis());
 
-    task::spawn(
-        "feed_polling_worker",
-        run_feed_polling_worker(db, http, redis_client, worker_id),
-    );
-}
+    task::spawn("feed_polling_worker", async move {
+        let lock_key = "lock:feed_polling_worker";
+        let lock_value = &worker_id;
 
-/// The polling loop itself, spawned under a span so a panic carries the worker
-/// identity and whatever the loop was doing when it died.
-#[instrument(name = "feed_polling_worker", skip_all, fields(worker_id = %worker_id))]
-async fn run_feed_polling_worker(
-    db: PgPool,
-    http: Arc<Http>,
-    redis_client: fred::clients::Client,
-    worker_id: String,
-) {
-    let lock_key = "lock:feed_polling_worker";
-    let lock_value = &worker_id;
+        info!(worker_id = %worker_id, "rss feed polling worker started");
 
-    info!("rss feed polling worker started");
+        let http_client = reqwest::Client::builder()
+            .user_agent("Discord-RSS-Bot/1.0")
+            .timeout(Duration::from_secs(15))
+            .build()
+            .unwrap_or_default();
 
-    let http_client = reqwest::Client::builder()
-        .user_agent("Discord-RSS-Bot/1.0")
-        .timeout(Duration::from_secs(15))
-        .build()
-        .unwrap_or_default();
+        loop {
+            tokio::time::sleep(Duration::from_secs(30)).await;
 
-    loop {
-        tokio::time::sleep(Duration::from_secs(30)).await;
-
-        // Heartbeat = 5s (Watchdog auto-extends with 15s safety ceiling)
-        run_under_lock(&redis_client, lock_key, lock_value, 5, async {
-            if let Err(e) = poll_due_feeds(&db, &http, &http_client).await {
-                warn!(error = ?e, "due rss feed poll failed");
-            }
-        })
-        .await;
-    }
+            // Heartbeat = 5s (Watchdog auto-extends with 15s safety ceiling)
+            run_under_lock(&redis_client, lock_key, lock_value, 5, async {
+                if let Err(e) = poll_due_feeds(&db, &http, &http_client).await {
+                    warn!(error = ?e, "due rss feed poll failed");
+                }
+            })
+            .await;
+        }
+    });
 }
 
 /// Runs once every hour. Renews `WebSub` hub subscriptions expiring in the next 24h.
@@ -68,52 +55,30 @@ pub fn start_websub_renewal_worker(
 ) {
     let worker_id = format!("worker-websub-{}", Utc::now().timestamp_millis());
 
-    task::spawn(
-        "websub_renewal_worker",
-        run_websub_renewal_worker(
-            db,
-            redis_client,
-            reqwest_client,
-            domain,
-            internal_secret,
-            worker_id,
-        ),
-    );
-}
+    task::spawn("websub_renewal_worker", async move {
+        let lock_key = "lock:websub_renewal_worker";
+        let lock_value = &worker_id;
 
-/// The renewal loop itself, spawned under a span so a panic carries the worker
-/// identity and whatever the loop was doing when it died.
-#[instrument(name = "websub_renewal_worker", skip_all, fields(worker_id = %worker_id))]
-async fn run_websub_renewal_worker(
-    db: PgPool,
-    redis_client: fred::clients::Client,
-    reqwest_client: reqwest::Client,
-    domain: String,
-    internal_secret: Option<String>,
-    worker_id: String,
-) {
-    let lock_key = "lock:websub_renewal_worker";
-    let lock_value = &worker_id;
+        info!(worker_id = %worker_id, "websub renewal worker started");
 
-    info!("websub renewal worker started");
+        loop {
+            tokio::time::sleep(Duration::from_secs(3600)).await;
 
-    loop {
-        tokio::time::sleep(Duration::from_secs(3600)).await;
-
-        run_under_lock(&redis_client, lock_key, lock_value, 5, async {
-            if let Err(e) = renew_expiring_leases(
-                &db,
-                domain.clone(),
-                &reqwest_client,
-                internal_secret.as_deref(),
-            )
-            .await
-            {
-                warn!(error = ?e, "WebSub lease renewal failed");
-            }
-        })
-        .await;
-    }
+            run_under_lock(&redis_client, lock_key, lock_value, 5, async {
+                if let Err(e) = renew_expiring_leases(
+                    &db,
+                    domain.clone(),
+                    &reqwest_client,
+                    internal_secret.as_deref(),
+                )
+                .await
+                {
+                    warn!(error = ?e, "WebSub lease renewal failed");
+                }
+            })
+            .await;
+        }
+    });
 }
 
 /// Polls all RSS/Atom feeds that are scheduled for an update.
