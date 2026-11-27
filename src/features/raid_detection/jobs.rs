@@ -1,24 +1,21 @@
 use crate::features::raid_detection::{cache, database};
-use crate::shared::locking::run_under_lock;
+use crate::shared::locking::{WorkerLock, run_under_lock};
 use crate::shared::task;
 use fred::clients::Client;
 use sqlx::PgPool;
 use std::time::Duration;
-use tracing::{debug, error, info, instrument, trace, warn};
+use tracing::{debug, error, instrument, trace, warn};
 
 /// Spawns a background worker that periodically flushes accumulated hourly raid join stats
 /// from Redis to PostgreSQL. Uses a distributed lock to avoid duplicate writes across instances.
 pub fn start_raid_stats_flush_worker(db_pool: PgPool, redis_client: Client) {
     task::spawn("raid_stats_flush_worker", async move {
-        let lock_key = "lock:raid_stats_flush_worker";
-        let lock_value = format!("worker-{}", chrono::Utc::now().timestamp_millis());
-
-        info!(worker_id = %lock_value, "raid stats flush worker started");
+        let lock = WorkerLock::new("raid_stats_flush_worker");
 
         loop {
             tokio::time::sleep(Duration::from_secs(30)).await;
 
-            run_under_lock(&redis_client, lock_key, &lock_value, 5, async {
+            run_under_lock(&redis_client, &lock, 5, async {
                 if let Err(e) = flush_pending_stats(&db_pool, &redis_client).await {
                     warn!(error = ?e, "raid stats flush to database failed");
                 }

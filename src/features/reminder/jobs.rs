@@ -4,14 +4,14 @@ use crate::features::reminder::database::{
 use crate::features::reminder::timings::{RecurrenceRule, calculate_next_trigger};
 use crate::features::reminder::types::{ReminderRecord, ReminderType};
 use crate::shared::embed::create_basic_embed;
-use crate::shared::locking::run_under_lock;
+use crate::shared::locking::{WorkerLock, run_under_lock};
 use crate::shared::task;
 use chrono::{DateTime, Utc};
 use fred::prelude::*;
 use futures_util::StreamExt;
 use poise::serenity_prelude as serenity;
 use std::sync::Arc;
-use tracing::{debug, error, info, instrument, trace, warn};
+use tracing::{debug, error, instrument, trace, warn};
 
 /// Spawns a background worker that periodically processes and sends due reminders.
 pub fn start_reminder_worker(
@@ -20,16 +20,13 @@ pub fn start_reminder_worker(
     redis_client: Client,
 ) {
     task::spawn("reminder_worker", async move {
-        let lock_key = "lock:reminder_worker";
-        let lock_value = format!("worker-{}", Utc::now().timestamp_millis());
-
-        info!(worker_id = %lock_value, "reminder worker started");
+        let lock = WorkerLock::new("reminder_worker");
 
         loop {
             tokio::time::sleep(tokio::time::Duration::from_secs(10)).await;
 
             let now = Utc::now();
-            run_under_lock(&redis_client, lock_key, &lock_value, 30, async {
+            run_under_lock(&redis_client, &lock, 30, async {
                 if let Err(e) = process_expired_reminders(&db_pool, &http, now).await {
                     warn!(error = ?e, "expired reminder processing failed");
                 }

@@ -7,7 +7,7 @@ use crate::features::dynamic_slowmode::types::{
     DisarmReason, DynamicSlowmodeConfig, MAX_EDITS_PER_TICK, RATE_LIMIT_BENCH_SECS,
     SlowmodeChannelState,
 };
-use crate::shared::locking::run_under_lock;
+use crate::shared::locking::{WorkerLock, run_under_lock};
 use crate::shared::task;
 use anyhow::Result;
 use chrono::{DateTime, Utc};
@@ -42,15 +42,12 @@ pub struct SlowmodeWorkerParams {
 /// One writer cluster-wide: serenity cannot see the undocumented channel-edit sublimit.
 pub fn start_slowmode_worker(params: SlowmodeWorkerParams) {
     task::spawn("dynamic_slowmode_worker", async move {
-        let lock_key = "lock:dynamic_slowmode_worker";
-        let lock_value = format!("worker-{}", Utc::now().timestamp_millis());
-
-        info!(worker_id = %lock_value, "dynamic slowmode worker started");
+        let lock = WorkerLock::new("dynamic_slowmode_worker");
 
         loop {
             tokio::time::sleep(Duration::from_secs(TICK_SECS)).await;
 
-            run_under_lock(&params.redis, lock_key, &lock_value, 10, async {
+            run_under_lock(&params.redis, &lock, 10, async {
                 if let Err(e) = run_tick(&params).await {
                     warn!(error = ?e, "dynamic slowmode tick failed");
                 }

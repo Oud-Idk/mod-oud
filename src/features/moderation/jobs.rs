@@ -1,6 +1,6 @@
 use crate::features::moderation::audit;
 use crate::features::moderation::database;
-use crate::shared::locking::run_under_lock;
+use crate::shared::locking::{WorkerLock, run_under_lock};
 use crate::shared::task;
 use anyhow::Result;
 use fred::prelude::*;
@@ -8,7 +8,7 @@ use futures_util::StreamExt;
 use poise::serenity_prelude as serenity;
 use sqlx::PgPool;
 use std::sync::Arc;
-use tracing::{debug, info, instrument, trace, warn};
+use tracing::{debug, instrument, trace, warn};
 
 const fn is_unknown_ban_error(err: &serenity::Error) -> bool {
     if let serenity::Error::Http(serenity::HttpError::UnsuccessfulRequest(resp)) = err {
@@ -20,17 +20,14 @@ const fn is_unknown_ban_error(err: &serenity::Error) -> bool {
 /// Starts the background task for processing expired temporary bans.
 pub fn start_temp_ban_worker(db_pool: PgPool, http: Arc<serenity::Http>, redis_client: Client) {
     task::spawn("temp_ban_worker", async move {
-        let lock_key = "lock:temp_ban_worker";
-        let lock_value = format!("worker-{}", chrono::Utc::now().timestamp_millis());
-
-        info!(worker_id = %lock_value, "temp ban worker started");
+        let lock = WorkerLock::new("temp_ban_worker");
 
         loop {
             tokio::time::sleep(tokio::time::Duration::from_mins(1)).await;
 
             let now = chrono::Utc::now();
 
-            run_under_lock(&redis_client, lock_key, &lock_value, 3, async {
+            run_under_lock(&redis_client, &lock, 3, async {
                 if let Err(e) = process_expired_temp_bans(&db_pool, &http, now).await {
                     warn!(error = ?e, "expired temp ban processing failed");
                 }

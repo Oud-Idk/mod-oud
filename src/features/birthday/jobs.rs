@@ -3,7 +3,7 @@ use crate::core::config::state::Error;
 use crate::features::birthday::announcements::BirthdayAnnouncement;
 use crate::features::birthday::types::{BirthdayMember, UserBirthdayRecord};
 use crate::features::birthday::{BirthdayConfig, announcements, database};
-use crate::shared::locking::run_under_lock;
+use crate::shared::locking::{WorkerLock, run_under_lock};
 use crate::shared::task;
 use crate::shared::username_cache::UserUpdate;
 use crate::shared::{get_username, store_username_relation};
@@ -328,18 +328,13 @@ pub fn start_birthday_worker(
     username_tx: mpsc::Sender<UserUpdate>,
     ctx: Context,
 ) {
-    let worker_id = format!("worker-{}", Utc::now().timestamp_millis());
-
     task::spawn("birthday_worker", async move {
-        let lock_key = "lock:birthday_worker";
-        let lock_value = &worker_id;
-
-        info!(worker_id = %worker_id, "birthday worker started");
+        let lock = WorkerLock::new("birthday_worker");
 
         loop {
             tokio::time::sleep(Duration::from_mins(2)).await;
 
-            run_under_lock(&redis_client, lock_key, lock_value, 3, async {
+            run_under_lock(&redis_client, &lock, 3, async {
                 if let Err(e) = run_birthday_announcements(
                     &pool,
                     &redis_client,

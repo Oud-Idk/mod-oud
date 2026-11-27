@@ -1,5 +1,5 @@
 use crate::features::music::actor::Requester;
-use crate::shared::locking::run_under_lock;
+use crate::shared::locking::{WorkerLock, run_under_lock};
 use crate::shared::task;
 use anyhow::Result;
 use fred::clients::Client;
@@ -202,13 +202,12 @@ async fn flush_batch(db: &PgPool, buffer: &mut Vec<StatsEvent>) {
 /// Uses a Redis lock so only one bot process performs the prune at a time.
 pub fn start_music_stats_prune_worker(db: PgPool, redis_client: Client) {
     task::spawn("music_stats_prune_worker", async move {
-        let lock_key = "lock:music_stats_prune_worker";
-        let lock_value = format!("worker-{}", chrono::Utc::now().timestamp_millis());
+        let lock = WorkerLock::new("music_stats_prune_worker");
 
         loop {
             tokio::time::sleep(Duration::from_hours(1)).await;
 
-            run_under_lock(&redis_client, lock_key, &lock_value, 3, async {
+            run_under_lock(&redis_client, &lock, 3, async {
                 if let Err(e) = prune_play_events(&db).await {
                     warn!(error = ?e, "old music play events not pruned");
                 }

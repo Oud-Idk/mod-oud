@@ -3,7 +3,7 @@ use crate::features::social_notifications::discovery::{
     derive_feed_secret, request_hub_subscription,
 };
 use crate::features::social_notifications::embed::build_entry_embed;
-use crate::shared::locking::run_under_lock;
+use crate::shared::locking::{WorkerLock, run_under_lock};
 use crate::shared::task;
 use anyhow::Context;
 use chrono::Utc;
@@ -17,13 +17,8 @@ use uuid::Uuid;
 
 /// Runs every 30 seconds. Checks and fetches feeds that are due for polling.
 pub fn start_feed_polling_worker(db: PgPool, http: Arc<Http>, redis_client: fred::clients::Client) {
-    let worker_id = format!("worker-polling-{}", Utc::now().timestamp_millis());
-
     task::spawn("feed_polling_worker", async move {
-        let lock_key = "lock:feed_polling_worker";
-        let lock_value = &worker_id;
-
-        info!(worker_id = %worker_id, "rss feed polling worker started");
+        let lock = WorkerLock::new("feed_polling_worker");
 
         let http_client = reqwest::Client::builder()
             .user_agent("Discord-RSS-Bot/1.0")
@@ -35,7 +30,7 @@ pub fn start_feed_polling_worker(db: PgPool, http: Arc<Http>, redis_client: fred
             tokio::time::sleep(Duration::from_secs(30)).await;
 
             // Heartbeat = 5s (Watchdog auto-extends with 15s safety ceiling)
-            run_under_lock(&redis_client, lock_key, lock_value, 5, async {
+            run_under_lock(&redis_client, &lock, 5, async {
                 if let Err(e) = poll_due_feeds(&db, &http, &http_client).await {
                     warn!(error = ?e, "due rss feed poll failed");
                 }
@@ -53,18 +48,13 @@ pub fn start_websub_renewal_worker(
     domain: String,
     internal_secret: Option<String>,
 ) {
-    let worker_id = format!("worker-websub-{}", Utc::now().timestamp_millis());
-
     task::spawn("websub_renewal_worker", async move {
-        let lock_key = "lock:websub_renewal_worker";
-        let lock_value = &worker_id;
-
-        info!(worker_id = %worker_id, "websub renewal worker started");
+        let lock = WorkerLock::new("websub_renewal_worker");
 
         loop {
             tokio::time::sleep(Duration::from_secs(3600)).await;
 
-            run_under_lock(&redis_client, lock_key, lock_value, 5, async {
+            run_under_lock(&redis_client, &lock, 5, async {
                 if let Err(e) = renew_expiring_leases(
                     &db,
                     domain.clone(),
