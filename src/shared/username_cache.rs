@@ -8,7 +8,7 @@ use sqlx::PgPool;
 use std::collections::HashMap;
 use std::time::Duration;
 use tokio::sync::mpsc;
-use tokio::time::timeout;
+use tokio::time::{sleep, timeout};
 
 /// Stores or updates the username relation in both Postgres and Redis.
 ///
@@ -90,6 +90,15 @@ pub async fn run_username_batch_worker(db: PgPool, mut rx: mpsc::Receiver<UserUp
     loop {
         let time_left = deadline.saturating_duration_since(tokio::time::Instant::now());
 
+        // A ready receive wins over an elapsed timeout, so retry before waiting on the channel.
+        if time_left.is_zero() {
+            if !pending_updates.is_empty() {
+                flush_failed = flush_updates(&db, &mut pending_updates).await;
+            }
+            deadline = tokio::time::Instant::now() + flush_interval;
+            continue;
+        }
+
         match timeout(time_left, rx.recv()).await {
             Ok(Some(update)) => {
                 pending_updates.insert(update.id, update.name);
@@ -99,8 +108,9 @@ pub async fn run_username_batch_worker(db: PgPool, mut rx: mpsc::Receiver<UserUp
                 }
             }
             Ok(None) => {
-                if !pending_updates.is_empty() {
-                    let _ = flush_updates(&db, &mut pending_updates).await;
+                while !pending_updates.is_empty() && flush_updates(&db, &mut pending_updates).await
+                {
+                    sleep(flush_interval).await;
                 }
                 return;
             }
