@@ -54,10 +54,8 @@ pub fn start_giveaway_worker(pool: PgPool, http: Arc<Http>, redis_client: Client
 
         info!(worker_id = %lock_value, "giveaway background worker started");
 
-        let mut interval = tokio::time::interval(Duration::from_secs(10));
-
         loop {
-            interval.tick().await;
+            tokio::time::sleep(Duration::from_secs(10)).await;
 
             match acquire_lock(&redis_client, lock_key, &lock_value, 3).await {
                 Ok(Some(guard)) => {

@@ -4,74 +4,35 @@ use crate::shared::task;
 use sqlx::PgPool;
 use std::time::Duration;
 use tokio::sync::mpsc::UnboundedReceiver;
+use tokio_stream::StreamExt;
+use tokio_stream::wrappers::UnboundedReceiverStream;
 use tracing::{debug, error, info, instrument};
 
 /// Starts the background worker that batches ticket message logs and flushes them to the database.
-pub fn start_ticket_logger(mut rx: UnboundedReceiver<TicketLogPayload>, pool: PgPool) {
+pub fn start_ticket_logger(rx: UnboundedReceiver<TicketLogPayload>, pool: PgPool) {
     task::spawn("ticket_logger_worker", async move {
-        let mut buffer = Vec::with_capacity(100);
-        let mut interval = tokio::time::interval(Duration::from_secs(2));
+        let stream = UnboundedReceiverStream::new(rx)
+            .map(|payload| {
+                debug!(
+                    ticket_channel_id = %payload.ticket_channel_id,
+                    message_id = %payload.message_id,
+                    author_id = %payload.author_id,
+                    "ticket log payload received"
+                );
+                payload
+            })
+            .chunks_timeout(100, Duration::from_secs(2));
 
-        loop {
-            tokio::select! {
-                _ = interval.tick() => {
-                    if !buffer.is_empty() {
-                        let batch_size = buffer.len();
+        tokio::pin!(stream);
 
-                        if let Err(e) = flush_batch(&pool, &mut buffer).await {
-                            error!(
-                                error = ?e,
-                                batch_size,
-                                trigger = "interval tick",
-                                "ticket log flush failed"
-                            );
-                        }
-                    }
-                }
-                msg = rx.recv() => {
-                    if let Some(payload) = msg {
-                        debug!(
-                            ticket_channel_id = %payload.ticket_channel_id,
-                            message_id = %payload.message_id,
-                            author_id = %payload.author_id,
-                            "ticket log payload received"
-                        );
-
-                        buffer.push(payload);
-
-                        // If we hit 100 messages, flush immediately!
-                        if buffer.len() >= 100 {
-                            let batch_size = buffer.len();
-
-                            if let Err(e) = flush_batch(&pool, &mut buffer).await {
-                                error!(
-                                    error = ?e,
-                                    batch_size,
-                                    trigger = "buffer capacity limit",
-                                    "ticket log flush failed"
-                                );
-                            }
-                            interval.reset(); // Reset the timer
-                        }
-                    } else {
-                        info!("ticket logger receiver channel closed; flushing remaining logs and stopping worker task");
-
-                        if !buffer.is_empty() {
-                            let batch_size = buffer.len();
-                            if let Err(e) = flush_batch(&pool, &mut buffer).await {
-                                error!(
-                                    error = ?e,
-                                    batch_size,
-                                    trigger = "shutdown",
-                                    "final ticket log flush failed"
-                                );
-                            }
-                        }
-                        break;
-                    }
-                }
+        while let Some(mut batch) = stream.next().await {
+            let batch_size = batch.len();
+            if let Err(e) = flush_batch(&pool, &mut batch).await {
+                error!(error = ?e, batch_size, "ticket log flush failed");
             }
         }
+
+        info!("ticket logger channel closed; worker task stopped");
     });
 }
 
