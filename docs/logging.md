@@ -555,8 +555,8 @@ It was 15 until the level audit demoted a batch summary in `social_notifications
 `warn!`, pushing that file to 16 and turning the gate red. The fix was not to raise the budget,
 which is how a ratchet dies, but to do the extraction this section used to recommend. Both workers
 in that file repeated the same four-outcome shape around `acquire_lock` / `release`, so
-`run_under_lock` owns it now, which took the file to 13 and the budget down with it. The other
-workers still repeat the shape, and are why two files sit at the maximum.
+`run_under_lock` owns it now, which took the file to 13 and the budget down with it. The helper now
+lives in `shared/locking.rs`, and every lock-taking periodic worker calls it.
 
 The rule that would actually catch a flood is not a count. It is that a `warn!` has to name
 something you can query, because a `warn!` with neither a field nor a span under it fails this

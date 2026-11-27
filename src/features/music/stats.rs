@@ -1,5 +1,5 @@
 use crate::features::music::actor::Requester;
-use crate::shared::locking::acquire_lock;
+use crate::shared::locking::run_under_lock;
 use crate::shared::task;
 use anyhow::Result;
 use fred::clients::Client;
@@ -8,7 +8,7 @@ use songbird::input::AuxMetadata;
 use sqlx::PgPool;
 use std::time::Duration;
 use tokio::sync::mpsc;
-use tracing::{trace, warn};
+use tracing::warn;
 use uuid::Uuid;
 
 /// How long play events are kept before being pruned (rolling window).
@@ -208,32 +208,12 @@ pub fn start_music_stats_prune_worker(db: PgPool, redis_client: Client) {
         loop {
             tokio::time::sleep(Duration::from_hours(1)).await;
 
-            match acquire_lock(&redis_client, lock_key, &lock_value, 3).await {
-                Ok(Some(guard)) => {
-                    trace!("music stats prune lock acquired");
-                    if let Err(e) = prune_play_events(&db).await {
-                        warn!(error = ?e, "old music play events not pruned");
-                    }
-                    match guard.release().await {
-                        Ok(true) => trace!("music stats prune lock released"),
-                        Ok(false) => {
-                            warn!(
-                                %lock_key,
-                                "music stats prune lock release skipped, no longer owned"
-                            );
-                        }
-                        Err(e) => {
-                            warn!(error = ?e, "music stats prune lock release failed");
-                        }
-                    }
+            run_under_lock(&redis_client, lock_key, &lock_value, 3, async {
+                if let Err(e) = prune_play_events(&db).await {
+                    warn!(error = ?e, "old music play events not pruned");
                 }
-                Ok(None) => {
-                    trace!("music stats prune lock already held by another worker; skipping");
-                }
-                Err(e) => {
-                    warn!(error = ?e, "music stats prune lock acquisition failed");
-                }
-            }
+            })
+            .await;
         }
     });
 }

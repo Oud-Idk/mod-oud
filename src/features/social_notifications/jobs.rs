@@ -3,16 +3,15 @@ use crate::features::social_notifications::discovery::{
     derive_feed_secret, request_hub_subscription,
 };
 use crate::features::social_notifications::embed::build_entry_embed;
+use crate::shared::locking::run_under_lock;
 use crate::shared::task;
 use anyhow::Context;
 use chrono::Utc;
 use feed_rs::parser;
-use fred::clients::Client;
 use serenity::all::{CreateMessage, Http};
 use sqlx::PgPool;
 use std::sync::Arc;
 use std::time::Duration;
-use tracing::trace;
 use tracing::{error, info, instrument, warn};
 use uuid::Uuid;
 
@@ -50,47 +49,12 @@ async fn run_feed_polling_worker(
         tokio::time::sleep(Duration::from_secs(30)).await;
 
         // Heartbeat = 5s (Watchdog auto-extends with 15s safety ceiling)
-        run_under_lock(
-            &redis_client,
-            lock_key,
-            lock_value,
-            || poll_due_feeds(&db, &http, &http_client),
-            |e| warn!(error = ?e, "due rss feed poll failed"),
-        )
+        run_under_lock(&redis_client, lock_key, lock_value, 5, async {
+            if let Err(e) = poll_due_feeds(&db, &http, &http_client).await {
+                warn!(error = ?e, "due rss feed poll failed");
+            }
+        })
         .await;
-    }
-}
-
-/// Takes `lock_key`, runs `work` once, and hands the lock back, logging all four outcomes.
-///
-/// `Ok(false)` from the release is the case worth a `warn!`: the lock is no longer ours, so the TTL
-/// lapsed or another instance took it while `work` ran. A successful release is not an event.
-async fn run_under_lock<E, F, Fut>(
-    redis: &Client,
-    lock_key: &str,
-    lock_value: &str,
-    work: F,
-    on_work_err: impl Fn(&E),
-) where
-    F: FnOnce() -> Fut,
-    Fut: std::future::Future<Output = Result<(), E>>,
-{
-    match crate::shared::locking::acquire_lock(redis, lock_key, lock_value, 5).await {
-        Ok(Some(guard)) => {
-            trace!(%lock_key, "lock acquired");
-
-            if let Err(e) = work().await {
-                on_work_err(&e);
-            }
-
-            match guard.release().await {
-                Ok(true) => trace!(%lock_key, "lock released"),
-                Ok(false) => warn!(%lock_key, "lock lost during execution"),
-                Err(e) => warn!(error = %e, "lock release failed"),
-            }
-        }
-        Ok(None) => trace!(%lock_key, "lock held by another instance"),
-        Err(e) => warn!(error = %e, %lock_key, "lock acquisition failed"),
     }
 }
 
@@ -136,20 +100,18 @@ async fn run_websub_renewal_worker(
     loop {
         tokio::time::sleep(Duration::from_secs(3600)).await;
 
-        run_under_lock(
-            &redis_client,
-            lock_key,
-            lock_value,
-            || {
-                renew_expiring_leases(
-                    &db,
-                    domain.clone(),
-                    &reqwest_client,
-                    internal_secret.as_deref(),
-                )
-            },
-            |e| warn!(error = ?e, "WebSub lease renewal failed"),
-        )
+        run_under_lock(&redis_client, lock_key, lock_value, 5, async {
+            if let Err(e) = renew_expiring_leases(
+                &db,
+                domain.clone(),
+                &reqwest_client,
+                internal_secret.as_deref(),
+            )
+            .await
+            {
+                warn!(error = ?e, "WebSub lease renewal failed");
+            }
+        })
         .await;
     }
 }

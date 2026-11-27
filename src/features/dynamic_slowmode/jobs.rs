@@ -7,7 +7,7 @@ use crate::features::dynamic_slowmode::types::{
     DisarmReason, DynamicSlowmodeConfig, MAX_EDITS_PER_TICK, RATE_LIMIT_BENCH_SECS,
     SlowmodeChannelState,
 };
-use crate::shared::locking::acquire_lock;
+use crate::shared::locking::run_under_lock;
 use crate::shared::task;
 use anyhow::Result;
 use chrono::{DateTime, Utc};
@@ -50,21 +50,12 @@ pub fn start_slowmode_worker(params: SlowmodeWorkerParams) {
         loop {
             tokio::time::sleep(Duration::from_secs(TICK_SECS)).await;
 
-            match acquire_lock(&params.redis, lock_key, &lock_value, 10).await {
-                Ok(Some(guard)) => {
-                    if let Err(e) = run_tick(&params).await {
-                        warn!(error = ?e, "dynamic slowmode tick failed");
-                    }
-
-                    match guard.release().await {
-                        Ok(true) => trace!("slowmode lock released"),
-                        Ok(false) => warn!(%lock_key, "slowmode lock lost during tick"),
-                        Err(e) => warn!(error = ?e, "slowmode lock release failed"),
-                    }
+            run_under_lock(&params.redis, lock_key, &lock_value, 10, async {
+                if let Err(e) = run_tick(&params).await {
+                    warn!(error = ?e, "dynamic slowmode tick failed");
                 }
-                Ok(None) => trace!("slowmode lock held by another worker; skipping tick"),
-                Err(e) => warn!(error = ?e, "slowmode lock acquire failed"),
-            }
+            })
+            .await;
         }
     });
 }

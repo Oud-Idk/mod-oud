@@ -3,7 +3,7 @@ use crate::core::config::settings::get_settings;
 use crate::features::tickets::audit;
 use crate::features::tickets::database;
 use crate::features::tickets::keys;
-use crate::shared::locking;
+use crate::shared::locking::run_under_lock;
 use crate::shared::task;
 use anyhow::Result;
 use chrono::Duration as ChronoDuration;
@@ -42,37 +42,20 @@ pub fn start_ticket_inactivity_worker(
         loop {
             tokio::time::sleep(Duration::from_mins(1)).await;
 
-            match locking::acquire_lock(&redis_client, lock_key, &lock_value, 3).await {
-                Ok(Some(guard)) => {
-                    if let Err(e) =
-                        warn_inactive_tickets(&pool, &redis_client, &http, &guild_config).await
-                    {
-                        warn!(error = ?e, "inactive ticket warning sweep failed");
-                    }
+            run_under_lock(&redis_client, lock_key, &lock_value, 3, async {
+                if let Err(e) =
+                    warn_inactive_tickets(&pool, &redis_client, &http, &guild_config).await
+                {
+                    warn!(error = ?e, "inactive ticket warning sweep failed");
+                }
 
-                    if let Err(e) =
-                        close_abandoned_tickets(&pool, &redis_client, &http, &guild_config).await
-                    {
-                        warn!(error = ?e, "abandoned ticket closure sweep failed");
-                    }
-
-                    match guard.release().await {
-                        Ok(true) => {}
-                        Ok(false) => {
-                            warn!(%lock_key, "inactivity lock no longer owned at release");
-                        }
-                        Err(e) => {
-                            warn!(error = ?e, "inactivity lock release failed");
-                        }
-                    }
+                if let Err(e) =
+                    close_abandoned_tickets(&pool, &redis_client, &http, &guild_config).await
+                {
+                    warn!(error = ?e, "abandoned ticket closure sweep failed");
                 }
-                Ok(None) => {
-                    trace!("lock busy; skipping this iteration");
-                }
-                Err(e) => {
-                    warn!(error = ?e, "inactivity lock acquisition failed");
-                }
-            }
+            })
+            .await;
         }
     });
 }

@@ -1,5 +1,5 @@
 use crate::features::raid_detection::{cache, database};
-use crate::shared::locking::acquire_lock;
+use crate::shared::locking::run_under_lock;
 use crate::shared::task;
 use fred::clients::Client;
 use sqlx::PgPool;
@@ -18,25 +18,12 @@ pub fn start_raid_stats_flush_worker(db_pool: PgPool, redis_client: Client) {
         loop {
             tokio::time::sleep(Duration::from_secs(30)).await;
 
-            match acquire_lock(&redis_client, lock_key, &lock_value, 5).await {
-                Ok(Some(guard)) => {
-                    if let Err(e) = flush_pending_stats(&db_pool, &redis_client).await {
-                        warn!(error = ?e, "raid stats flush to database failed");
-                    }
-
-                    match guard.release().await {
-                        Ok(true) => trace!("lock released"),
-                        Ok(false) => warn!(%lock_key, "lock already lost during flush"),
-                        Err(e) => warn!(error = ?e, "flush lock release failed"),
-                    }
+            run_under_lock(&redis_client, lock_key, &lock_value, 5, async {
+                if let Err(e) = flush_pending_stats(&db_pool, &redis_client).await {
+                    warn!(error = ?e, "raid stats flush to database failed");
                 }
-                Ok(None) => {
-                    trace!("lock held by another worker; skipping flush");
-                }
-                Err(e) => {
-                    warn!(error = ?e, "flush lock acquire failed");
-                }
-            }
+            })
+            .await;
         }
     });
 }

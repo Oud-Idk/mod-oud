@@ -1,6 +1,7 @@
 use crate::shared::task;
 use fred::prelude::*;
 use fred::types::{Expiration, SetOptions};
+use std::future::Future;
 use tokio::sync::oneshot;
 use tokio::time::{self, Duration};
 use tracing::{instrument, trace, warn};
@@ -140,4 +141,30 @@ pub async fn acquire_lock(
         value: value.to_string(),
         cancel_tx: Some(cancel_tx),
     }))
+}
+
+/// Runs one unit of periodic work under a distributed lock, logging every lock outcome.
+///
+/// The work future owns its own failure logging, so each caller keeps its specific message.
+pub async fn run_under_lock<Fut>(
+    redis: &Client,
+    lock_key: &str,
+    lock_value: &str,
+    heartbeat_secs: u64,
+    work: Fut,
+) where
+    Fut: Future<Output = ()>,
+{
+    match acquire_lock(redis, lock_key, lock_value, heartbeat_secs).await {
+        Ok(Some(guard)) => {
+            work.await;
+            match guard.release().await {
+                Ok(true) => trace!(%lock_key, "lock released"),
+                Ok(false) => warn!(%lock_key, "lock no longer owned at release"),
+                Err(e) => warn!(error = ?e, %lock_key, "lock release failed"),
+            }
+        }
+        Ok(None) => trace!(%lock_key, "lock held by another instance"),
+        Err(e) => warn!(error = ?e, %lock_key, "lock acquisition failed"),
+    }
 }

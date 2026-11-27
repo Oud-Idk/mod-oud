@@ -3,6 +3,7 @@ use crate::core::config::state::Error;
 use crate::features::birthday::announcements::BirthdayAnnouncement;
 use crate::features::birthday::types::{BirthdayMember, UserBirthdayRecord};
 use crate::features::birthday::{BirthdayConfig, announcements, database};
+use crate::shared::locking::run_under_lock;
 use crate::shared::task;
 use crate::shared::username_cache::UserUpdate;
 use crate::shared::{get_username, store_username_relation};
@@ -17,7 +18,7 @@ use serenity::client::Context;
 use sqlx::PgPool;
 use std::time::Duration;
 use tokio::sync::mpsc;
-use tracing::{debug, error, info, instrument, trace, warn};
+use tracing::{debug, error, info, instrument, warn};
 
 async fn get_display_name(
     ctx: &Context,
@@ -360,40 +361,18 @@ async fn run_birthday_worker(
     loop {
         tokio::time::sleep(Duration::from_mins(2)).await;
 
-        match crate::shared::locking::acquire_lock(&redis_client, lock_key, lock_value, 3).await {
-            Ok(Some(guard)) => {
-                if let Err(e) = run_birthday_announcements(
-                    &pool,
-                    &redis_client,
-                    &username_tx,
-                    &guild_configs,
-                    &ctx,
-                )
-                .await
-                {
-                    warn!(error = ?e, "birthday announcement run failed");
-                }
+        run_under_lock(&redis_client, lock_key, lock_value, 3, async {
+            if let Err(e) =
+                run_birthday_announcements(&pool, &redis_client, &username_tx, &guild_configs, &ctx)
+                    .await
+            {
+                warn!(error = ?e, "birthday announcement run failed");
+            }
 
-                if let Err(e) = cleanup_expired_birthday_roles(&pool, &ctx).await {
-                    warn!(error = ?e, "expired birthday role cleanup failed");
-                }
-
-                match guard.release().await {
-                    Ok(true) => {}
-                    Ok(false) => {
-                        warn!(%lock_key, "birthday worker lock no longer owned at release");
-                    }
-                    Err(e) => {
-                        warn!(error = ?e, "birthday worker lock not released");
-                    }
-                }
+            if let Err(e) = cleanup_expired_birthday_roles(&pool, &ctx).await {
+                warn!(error = ?e, "expired birthday role cleanup failed");
             }
-            Ok(None) => {
-                trace!("lock busy; skipping this iteration");
-            }
-            Err(e) => {
-                warn!(error = ?e, "birthday worker lock coordination failed");
-            }
-        }
+        })
+        .await;
     }
 }
