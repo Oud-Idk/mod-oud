@@ -60,7 +60,6 @@ pub fn start_slowmode_worker(params: SlowmodeWorkerParams) {
 /// One pass: adjust every armed channel.
 ///
 /// Scans the state table rather than a "recently active" set, which could drop a guild mid-tick.
-#[instrument(skip_all)]
 async fn run_tick(params: &SlowmodeWorkerParams) -> Result<()> {
     let states = database::list_all_armed(&params.db).await?;
 
@@ -119,7 +118,6 @@ async fn run_tick(params: &SlowmodeWorkerParams) -> Result<()> {
 /// Arms configured channels that have no row yet.
 ///
 /// The dashboard writes `guild_configs` directly, so nothing else creates the row. Returns the count.
-#[instrument(skip_all)]
 async fn arm_new_channels(
     params: &SlowmodeWorkerParams,
     configs: &mut std::collections::HashMap<GuildId, Option<DynamicSlowmodeConfig>>,

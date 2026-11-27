@@ -8,7 +8,7 @@ use futures_util::StreamExt;
 use poise::serenity_prelude as serenity;
 use sqlx::PgPool;
 use std::sync::Arc;
-use tracing::{debug, instrument, trace, warn};
+use tracing::{debug, trace, warn};
 
 const fn is_unknown_ban_error(err: &serenity::Error) -> bool {
     if let serenity::Error::Http(serenity::HttpError::UnsuccessfulRequest(resp)) = err {
@@ -38,7 +38,6 @@ pub fn start_temp_ban_worker(db_pool: PgPool, http: Arc<serenity::Http>, redis_c
 }
 
 /// Fetch and process expired temp bans.
-#[instrument(skip_all)]
 async fn process_expired_temp_bans(
     db_pool: &PgPool,
     http: &serenity::Http,

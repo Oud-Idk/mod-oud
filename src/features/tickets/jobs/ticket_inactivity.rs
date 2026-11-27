@@ -17,7 +17,7 @@ use sqlx::PgPool;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
-use tracing::{debug, instrument, trace, warn};
+use tracing::{debug, trace, warn};
 
 struct WarnTarget {
     guild_id: GuildId,
@@ -57,7 +57,6 @@ pub fn start_ticket_inactivity_worker(
 }
 
 /// Helper to fetch configuration settings for a set of guild IDs in parallel.
-#[instrument(skip_all)]
 async fn fetch_guild_settings(
     pool: &PgPool,
     redis: &Client,
@@ -88,7 +87,6 @@ async fn fetch_guild_settings(
 }
 
 /// Helper function to warn inactive tickets
-#[instrument(skip_all)]
 async fn warn_inactive_tickets(
     pool: &PgPool,
     redis: &Client,
@@ -192,7 +190,6 @@ const fn is_unknown_channel_error(err: &SerenityError) -> bool {
 }
 
 /// Helper function to close completely abandoned tickets
-#[instrument(skip_all)]
 async fn close_abandoned_tickets(
     pool: &PgPool,
     redis: &Client,

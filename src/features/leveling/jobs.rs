@@ -130,7 +130,6 @@ async fn flush_guild(
     Ok(())
 }
 
-#[instrument(skip_all)]
 async fn flush_pending_levels(
     db: &PgPool,
     redis: &Client,

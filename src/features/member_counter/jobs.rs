@@ -15,7 +15,7 @@ use std::time::Duration;
 use tracing::{info, trace, warn};
 
 /// Starts the member counter background task loop.
-pub fn start_member_counter_job(
+pub fn start_member_counter_worker(
     http: Arc<Http>,
     serenity_cache: Arc<serenity::all::Cache>,
     db: PgPool,

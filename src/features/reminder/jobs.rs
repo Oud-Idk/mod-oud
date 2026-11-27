@@ -11,7 +11,7 @@ use fred::prelude::*;
 use futures_util::StreamExt;
 use poise::serenity_prelude as serenity;
 use std::sync::Arc;
-use tracing::{debug, error, instrument, trace, warn};
+use tracing::{debug, error, trace, warn};
 
 /// Spawns a background worker that periodically processes and sends due reminders.
 pub fn start_reminder_worker(
@@ -37,7 +37,6 @@ pub fn start_reminder_worker(
 }
 
 /// Fetch and process due reminders.
-#[instrument(skip_all)]
 async fn process_expired_reminders(
     db_pool: &sqlx::PgPool,
     http: &serenity::Http,

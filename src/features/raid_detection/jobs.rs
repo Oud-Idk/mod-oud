@@ -25,7 +25,6 @@ pub fn start_raid_stats_flush_worker(db_pool: PgPool, redis_client: Client) {
     });
 }
 
-#[instrument(skip_all)]
 async fn flush_pending_stats(
     db: &PgPool,
     redis: &Client,
