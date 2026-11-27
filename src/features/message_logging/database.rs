@@ -1,4 +1,5 @@
 use crate::features::message_logging::types::{EditDetails, MessageDetails};
+use chrono::{DateTime, Utc};
 use serenity::all::{GuildId, UserId};
 use sqlx::PgPool;
 use sqlx::postgres::PgQueryResult;
@@ -46,4 +47,32 @@ pub async fn insert_modified_messages(
     )
         .execute(db)
         .await
+}
+
+pub async fn prune_old_deleted_logs(
+    db: &PgPool,
+    before: DateTime<Utc>,
+) -> Result<PgQueryResult, sqlx::Error> {
+    sqlx::query!(
+        r#"
+        DELETE FROM deleted_messages WHERE deleted_at < $1
+        "#,
+        before,
+    )
+    .execute(db)
+    .await
+}
+
+pub async fn prune_old_modified_logs(
+    db: &PgPool,
+    before: DateTime<Utc>,
+) -> Result<PgQueryResult, sqlx::Error> {
+    sqlx::query!(
+        r#"
+        DELETE FROM modified_messages WHERE edited_at < $1
+        "#,
+        before,
+    )
+    .execute(db)
+    .await
 }

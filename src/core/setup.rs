@@ -9,6 +9,7 @@ use crate::features::dynamic_slowmode::{
 use crate::features::giveaways::start_giveaway_worker;
 use crate::features::leveling::start_level_flush_worker;
 use crate::features::member_counter::start_member_counter_worker;
+use crate::features::message_logging::start_prune_message_logging_worker;
 use crate::features::moderation::start_temp_ban_worker;
 use crate::features::music::{
     MusicState, MusicWebControlParams, start_music_stats_prune_worker,
@@ -309,6 +310,7 @@ pub fn start_jobs(params: JobParams) -> usize {
             guild_configs_cache.clone(),
         ),
         start_ticket_logger(ticket_rx, db.clone()),
+        start_prune_message_logging_worker(db.clone(), redis_client.clone()),
         start_temp_ban_worker(db.clone(), ctx.http.clone(), redis_client.clone()),
         start_level_flush_worker(db.clone(), redis_client.clone()),
         start_reminder_worker(db.clone(), ctx.http.clone(), redis_client.clone()),
