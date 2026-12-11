@@ -134,5 +134,5 @@ jobs:
           # Backend first: migrations run on boot (RUN_MIGRATIONS=true in fly.toml).
           # The GHCR pull on the Fly runner can be slow on first deploy of a
           # revision, hence the longer wait timeout.
-          fly deploy --ha=false --wait-timeout=10m --image "$image_prefix-backend:sha-${{ github.sha }}" -a mod-oud
-          fly deploy --ha=false --wait-timeout=10m --image "$image_prefix-dashboard:sha-${{ github.sha }}" -a mod-oud-dashboard
+          flyctl deploy --ha=false --wait-timeout=10m --image "$image_prefix-backend:sha-${{ github.sha }}" -a mod-oud
+          flyctl deploy --ha=false --wait-timeout=10m --image "$image_prefix-dashboard:sha-${{ github.sha }}" -a mod-oud-dashboard
