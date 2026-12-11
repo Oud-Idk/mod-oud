@@ -23,10 +23,14 @@ RUN apt-get update && apt-get install -y \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --from=planner /usr/src/app/recipe.json recipe.json
-RUN cargo chef cook --release --package mod-oud --recipe-path recipe.json
+RUN --mount=type=cache,target=/usr/local/cargo/registry,id=modoud-cargo-registry \
+    --mount=type=cache,target=/usr/src/app/target,id=modoud-target \
+    cargo chef cook --release --package mod-oud --recipe-path recipe.json
 
 COPY . .
-RUN cargo build --release -p mod-oud \
+RUN --mount=type=cache,target=/usr/local/cargo/registry,id=modoud-cargo-registry \
+    --mount=type=cache,target=/usr/src/app/target,id=modoud-target \
+    cargo build --release -p mod-oud \
     && cp target/release/mod-oud /usr/local/bin/mod-oud
 
 FROM debian:trixie-slim AS runtime

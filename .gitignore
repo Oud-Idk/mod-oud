@@ -14,6 +14,7 @@
 .env
 .env*.local
 .env.prod
+.env.fly
 
 # OS generated files
 .DS_Store

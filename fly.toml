@@ -1,0 +1,52 @@
+# Backend: bot gateway + web API in one process (RUN_BOT and RUN_WEB both on).
+# One Machine only: prod compose splits shards/web, but a single Fly Machine
+# running both is what keeps this inside the free $5/mo credit.
+app = 'mod-oud'
+primary_region = 'sin'
+
+kill_signal = 'SIGTERM'
+kill_timeout = 30
+
+[build]
+  dockerfile = 'Dockerfile'
+
+[env]
+  RUN_BOT = 'true'
+  RUN_WEB = 'true'
+  RUN_MIGRATIONS = 'true'
+  SHARD_INDEX = '0'
+  TOTAL_SHARDS = '1'
+  ENABLE_HEAVY_FEAT = 'false'
+  PORT = '8080'
+  DOMAIN = 'https://discord-api.solartuff.co.id'
+  CORS_ORIGINS = 'https://mod-oud-dashboard.fly.dev,https://discord.solartuff.co.id'
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  # The Discord gateway is outbound only, so nothing would ever wake this
+  # Machine back up. It must never autostop.
+  auto_stop_machines = 'off'
+  auto_start_machines = true
+  min_machines_running = 1
+  processes = ['app']
+
+  [http_service.concurrency]
+    type = 'requests'
+    soft_limit = 20
+    hard_limit = 100
+
+  # /health is a static 200 from the axum router, but the listener only binds
+  # after Postgres, Redis, and migrations finish, hence the long grace period.
+  [[http_service.checks]]
+    grace_period = '60s'
+    interval = '30s'
+    timeout = '5s'
+    method = 'GET'
+    path = '/health'
+
+[[vm]]
+  memory = '512mb'
+  cpu_kind = 'shared'
+  cpus = 1
+  processes = ['app']

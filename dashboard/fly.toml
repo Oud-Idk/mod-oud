@@ -1,0 +1,47 @@
+# Dashboard: Next.js standalone server, own Fly app + own image.
+# Autostops when idle to stay inside the free $5/mo credit. First request
+# after idle pays a cold start.
+app = 'mod-oud-dashboard'
+primary_region = 'sin'
+
+kill_signal = 'SIGTERM'
+kill_timeout = 10
+
+[build]
+  dockerfile = 'Dockerfile'
+
+  [build.args]
+    NEXT_PUBLIC_BACKEND_URL = 'https://discord-api.solartuff.co.id'
+    NEXT_PUBLIC_TURNSTILE_SITE_KEY = '0x4AAAAAAD4dt_n2mH3z2q_S'
+    NEXT_PUBLIC_HCAPTCHA_SITE_KEY = '5c4e4e58-e15e-4ba2-b720-e3583ee4ce14'
+
+[env]
+  PORT = '3000'
+  HOSTNAME = '0.0.0.0'
+  AUTH_TRUST_HOST = 'true'
+  AUTH_URL = 'https://discord.solartuff.co.id'
+  NEXTAUTH_URL = 'https://discord.solartuff.co.id'
+  NEXT_PUBLIC_SITE_URL = 'https://discord.solartuff.co.id'
+  BACKEND_INTERNAL_URL = 'https://mod-oud.fly.dev'
+
+[http_service]
+  internal_port = 3000
+  force_https = true
+  auto_stop_machines = 'stop'
+  auto_start_machines = true
+  min_machines_running = 0
+  processes = ['app']
+
+  [http_service.concurrency]
+    type = 'requests'
+    soft_limit = 20
+    hard_limit = 50
+
+  # No HTTP check: "/" can legitimately redirect, and a failed check would
+  # block every deploy.
+
+[[vm]]
+  memory = '512mb'
+  cpu_kind = 'shared'
+  cpus = 1
+  processes = ['app']
