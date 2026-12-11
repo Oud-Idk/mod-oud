@@ -337,7 +337,7 @@ pub fn start_jobs(params: JobParams) -> usize {
             db.clone(),
             redis_client.clone(),
             reqwest_client.clone(),
-            app_config.domain,
+            app_config.api_domain,
             app_config.internal_api_secret,
         ),
     ]

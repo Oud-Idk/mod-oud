@@ -96,6 +96,12 @@ pub struct AppConfig {
     /// including the scheme: `http://localhost:3000` locally,
     /// `https://dashboard.example.com` in production.
     pub domain: String,
+
+    /// Backend origin hubs call back on (e.g. WebSub), including the scheme.
+    /// Separate from `domain` once dashboard and API live on different
+    /// hostnames; falls back to `domain` when `API_DOMAIN` is unset, which
+    /// keeps single-hostname tunnel deployments unchanged.
+    pub api_domain: String,
 }
 
 /// Reads a boolean flag, treating only `true` (any case) as on.
@@ -164,6 +170,14 @@ impl AppConfig {
     /// Panics if the `GOOGLE_CLOUD_API_KEY` environment variable is not set.
     #[must_use]
     pub fn from_env() -> Self {
+        let domain = std::env::var("DOMAIN")
+            .unwrap_or_else(|_| "http://localhost:3000".to_string())
+            .trim_end_matches('/')
+            .to_string();
+        let api_domain = std::env::var("API_DOMAIN")
+            .unwrap_or_else(|_| domain.clone())
+            .trim_end_matches('/')
+            .to_string();
         Self {
             shared_secret: secret_from_env("VERIFICATION_SECRET"),
             internal_api_secret: secret_from_env("INTERNAL_API_SECRET"),
@@ -175,10 +189,8 @@ impl AppConfig {
             heavy_features: env_flag("ENABLE_HEAVY_FEAT"),
             ml_inference_addr: std::env::var("ML_INFERENCE_ADDR")
                 .unwrap_or_else(|_| "http://127.0.0.1:50051".to_string()),
-            domain: std::env::var("DOMAIN")
-                .unwrap_or_else(|_| "http://localhost:3000".to_string())
-                .trim_end_matches('/')
-                .to_string(),
+            domain,
+            api_domain,
             google_cloud_api_key: std::env::var("GOOGLE_CLOUD_API_KEY")
                 .expect("Environment variable GOOGLE_CLOUD_API_KEY not set."),
             genius_api_key: std::env::var("GENIUS_API_KEY").ok(),

@@ -116,8 +116,10 @@ URI (session pooler vs transaction pooler, `sslmode`) first.
   proxy. Each has a Fly Let's Encrypt cert issued via the `_fly-ownership`
   TXT records (`app-y2wj1dj` and `app-z293owz`); their A/AAAA contents in
   Cloudflare point at the apps' Fly IPs with the proxy on. Cloudflare SSL
-  mode is Full (strict). `DOMAIN` in the root `fly.toml` and the
-  `NEXT_PUBLIC_BACKEND_URL` repo variable use the API domain;
+  mode is Full (strict). `DOMAIN` in the root `fly.toml` is the dashboard
+  domain (verification and report links), `API_DOMAIN` is the API domain
+  (WebSub callbacks), and the `NEXT_PUBLIC_BACKEND_URL` repo variable
+  uses the API domain;
   `dashboard/fly.toml` carries the dashboard domain in `AUTH_URL` and
   `NEXT_PUBLIC_SITE_URL`. `CORS_ORIGINS` allows both dashboard origins.
   If the dashboard cert ever stalls in "Issuing", start its Machine

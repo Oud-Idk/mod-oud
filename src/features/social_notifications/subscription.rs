@@ -146,7 +146,7 @@ pub async fn subscribe_feed(
             )
         })?;
 
-        let callback_url = format!("{}/websub/{}", core.config.domain, feed_id);
+        let callback_url = format!("{}/websub/{}", core.config.api_domain, feed_id);
         let secret = derive_feed_secret(master_secret, &feed_id);
 
         match request_hub_subscription(&core.reqwest_client, hub_url, topic, &callback_url, &secret)

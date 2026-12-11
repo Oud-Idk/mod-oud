@@ -18,7 +18,8 @@ kill_timeout = 30
   TOTAL_SHARDS = '1'
   ENABLE_HEAVY_FEAT = 'false'
   PORT = '8080'
-  DOMAIN = 'https://discord-api.solartuff.co.id'
+  DOMAIN = 'https://discord.solartuff.co.id'
+  API_DOMAIN = 'https://discord-api.solartuff.co.id'
   CORS_ORIGINS = 'https://mod-oud-dashboard.fly.dev,https://discord.solartuff.co.id'
 
 [http_service]
