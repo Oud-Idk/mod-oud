@@ -135,4 +135,4 @@ jobs:
           # The GHCR pull on the Fly runner can be slow on first deploy of a
           # revision, hence the longer wait timeout.
           flyctl deploy --ha=false --wait-timeout=10m --image "$image_prefix-backend:sha-${{ github.sha }}" -a mod-oud
-          flyctl deploy --ha=false --wait-timeout=10m --image "$image_prefix-dashboard:sha-${{ github.sha }}" -a mod-oud-dashboard
+          flyctl deploy --ha=false --wait-timeout=10m --config dashboard/fly.toml --image "$image_prefix-dashboard:sha-${{ github.sha }}" -a mod-oud-dashboard
